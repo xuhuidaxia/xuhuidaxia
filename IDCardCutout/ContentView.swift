@@ -46,6 +46,13 @@ struct ContentView: View {
             .background(Color(.systemGroupedBackground))
             .navigationTitle("证件抠图")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Text("v2.0")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
             .sheet(isPresented: $showCamera) {
                 CameraPicker(selectedImage: $sourceImage)
             }
