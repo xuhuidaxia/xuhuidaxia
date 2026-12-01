@@ -111,26 +111,52 @@ final class CardCutoutService {
 
     private func finishCutout(_ oriented: CGImage, card: DetectedCard, scale: CGFloat,
                               straighten: Bool, usedFallback: Bool) -> CutoutResult {
-        // 直接用多边形遮罩合成，不经过 Core Image。
-        // 之前先用 CIGaussianBlur 做羽化，在部分设备上会让遮罩的 alpha 异常，
-        // 导致合成结果整片不透明（看起来"没抠图"）。去掉后行为确定、可预期。
-        guard let mask = polygonMask(for: card, in: oriented),
-              let masked = oriented.masking(mask) else {
+        // 用 CGContext clip 直接绘制，得到确定性的透明背景图：
+        // 四边形内是原图，四边形外完全透明。不再依赖 CGImage.masking 的 alpha 解释，
+        // 也不再做有坐标原点歧义的 crop —— 之前 (1-maxY) 的换算在证件偏离画面中心时
+        // 会把裁剪框移到透明区域，导致"抠图没反应/结果空白"。
+        guard let clipped = clipToCard(oriented, card: card) else {
             return CutoutResult(image: UIImage(cgImage: oriented, scale: scale, orientation: .up),
                                 usedFallback: true)
         }
 
         let finalImage: CGImage
         if straighten {
-            finalImage = rectify(masked, using: card) ?? crop(toCardBounds: masked, card: card) ?? masked
+            finalImage = rectify(clipped, using: card) ?? clipped
         } else {
-            finalImage = crop(toCardBounds: masked, card: card) ?? masked
+            finalImage = clipped
         }
 
         return CutoutResult(
             image: UIImage(cgImage: finalImage, scale: scale, orientation: .up),
             usedFallback: usedFallback
         )
+    }
+
+    /// 按四角裁剪出透明背景图。Vision 坐标（左下原点）与 CGContext 位图坐标一致，可直接换算。
+    private func clipToCard(_ image: CGImage, card: DetectedCard) -> CGImage? {
+        let w = image.width
+        let h = image.height
+        guard let ctx = CGContext(data: nil,
+                                  width: w, height: h,
+                                  bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            return nil
+        }
+        ctx.clear(CGRect(x: 0, y: 0, width: w, height: h))
+
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: card.topLeft.x * CGFloat(w), y: card.topLeft.y * CGFloat(h)))
+        path.addLine(to: CGPoint(x: card.topRight.x * CGFloat(w), y: card.topRight.y * CGFloat(h)))
+        path.addLine(to: CGPoint(x: card.bottomRight.x * CGFloat(w), y: card.bottomRight.y * CGFloat(h)))
+        path.addLine(to: CGPoint(x: card.bottomLeft.x * CGFloat(w), y: card.bottomLeft.y * CGFloat(h)))
+        path.closeSubpath()
+
+        ctx.addPath(path)
+        ctx.clip()
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return ctx.makeImage()
     }
 
     // MARK: Orientation
