@@ -23,11 +23,17 @@ enum CutoutError: LocalizedError {
     }
 }
 
-// MARK: - Options
+// MARK: - Options / Result
 
 struct CutoutOptions {
     /// 自动检测证件四个角并做透视拉正
     var straighten: Bool = false
+}
+
+struct CutoutResult {
+    let image: UIImage
+    /// 自动识别失败，使用了画面中心的默认裁剪区域
+    let usedFallback: Bool
 }
 
 // MARK: - Detected card
@@ -46,26 +52,35 @@ private struct DetectedCard {
     }
 }
 
+private struct DetectionCandidate {
+    let card: DetectedCard
+    let score: CGFloat
+}
+
 // MARK: - Service
 
 /// 完全在设备本地运行的证件抠图服务。
-/// 使用 Apple Vision 的文档分割 / 矩形检测定位证件四角，
-/// 再用多边形遮罩精确抠出证件，不上传任何图像数据。
+/// 多策略检测证件四角：多组参数的矩形检测 + 文档分割，按「面积、比例、置信度」打分取最优；
+/// 全部失败时退化为画面中心裁剪，保证用户始终能拿到结果。
 final class CardCutoutService {
 
     static let shared = CardCutoutService()
 
     private let ciContext = CIContext(options: nil)
 
+    /// 身份证标准宽高比 85.6 : 53.98
+    private let cardRatio: CGFloat = 85.6 / 53.98
+
     // MARK: Public
 
-    func cutout(_ image: UIImage, options: CutoutOptions = CutoutOptions()) async throws -> UIImage {
+    func cutout(_ image: UIImage, options: CutoutOptions = CutoutOptions()) async throws -> CutoutResult {
         guard let oriented = Self.normalizedCGImage(from: image) else {
             throw CutoutError.invalidImage
         }
 
-        let card = detectCard(in: oriented) ?? detectRectangle(in: oriented)
-        guard let card else { throw CutoutError.noCardFound }
+        let detected = detectBestCard(in: oriented)
+        let usedFallback = detected == nil
+        let card = detected ?? fallbackCard(in: oriented)
 
         guard var mask = polygonMask(for: card, in: oriented) else {
             throw CutoutError.processingFailed("生成遮罩失败")
@@ -93,7 +108,10 @@ final class CardCutoutService {
             finalImage = crop(toCardBounds: masked, card: card) ?? masked
         }
 
-        return UIImage(cgImage: finalImage, scale: image.scale, orientation: .up)
+        return CutoutResult(
+            image: UIImage(cgImage: finalImage, scale: image.scale, orientation: .up),
+            usedFallback: usedFallback
+        )
     }
 
     // MARK: Orientation
@@ -107,51 +125,100 @@ final class CardCutoutService {
 
     // MARK: Detection
 
-    /// 首选：Apple 专门针对文稿/证件优化的文档分割请求。
-    private func detectCard(in image: CGImage) -> DetectedCard? {
-        let request = VNDetectDocumentSegmentationRequest()
-        let handler = VNImageRequestHandler(cgImage: image, options: [:])
-        try? handler.perform([request])
+    /// 多策略检测：矩形检测（3 组从紧到松的参数）+ 文档分割，按综合得分取最优。
+    private func detectBestCard(in image: CGImage) -> DetectedCard? {
+        var candidates: [DetectionCandidate] = []
 
-        let candidates = (request.results ?? []).sorted { $0.confidence > $1.confidence }
-        guard let observation = candidates.first,
-              observation.confidence > 0.5 else { return nil }
+        // 证件占画面比例、倾斜角度在不同照片里差异很大，用多组参数覆盖。
+        let configs: [(minAspect: CGFloat, maxAspect: CGFloat, minSize: CGFloat, tolerance: CGFloat)] = [
+            (1.40, 1.80, 0.04, 45),  // 身份证比例优先，尺寸与角度放宽
+            (1.10, 2.60, 0.02, 50),  // 很宽松，证件较小时兜底
+            (1.20, 2.30, 0.10, 30),  // 原始参数，证件较大且端正时最准
+        ]
 
-        let card = DetectedCard(topLeft: observation.topLeft,
-                                topRight: observation.topRight,
-                                bottomRight: observation.bottomRight,
-                                bottomLeft: observation.bottomLeft)
-        return card.normalizedArea > 0.05 ? card : nil
+        for config in configs {
+            let request = VNDetectRectanglesRequest()
+            request.minimumAspectRatio = config.minAspect
+            request.maximumAspectRatio = config.maxAspect
+            request.minimumSize = config.minSize
+            request.quadratureTolerance = config.tolerance
+            request.maximumObservations = 12
+
+            let handler = VNImageRequestHandler(cgImage: image, options: [:])
+            try? handler.perform([request])
+
+            for observation in request.results ?? [] {
+                let card = DetectedCard(topLeft: observation.topLeft,
+                                        topRight: observation.topRight,
+                                        bottomRight: observation.bottomRight,
+                                        bottomLeft: observation.bottomLeft)
+                candidates.append(DetectionCandidate(
+                    card: card,
+                    score: score(card, in: image, confidence: observation.confidence)
+                ))
+            }
+        }
+
+        // 文档分割作为补充，阈值大幅降低，避免在证件照片上漏检。
+        let documentRequest = VNDetectDocumentSegmentationRequest()
+        try? VNImageRequestHandler(cgImage: image, options: [:]).perform([documentRequest])
+        for observation in documentRequest.results ?? [] where observation.confidence > 0.15 {
+            let card = DetectedCard(topLeft: observation.topLeft,
+                                    topRight: observation.topRight,
+                                    bottomRight: observation.bottomRight,
+                                    bottomLeft: observation.bottomLeft)
+            candidates.append(DetectionCandidate(
+                card: card,
+                score: score(card, in: image, confidence: observation.confidence)
+            ))
+        }
+
+        return candidates.max { $0.score < $1.score }?.card
     }
 
-    /// 回退：通用矩形检测，按面积取最大的一个。
-    private func detectRectangle(in image: CGImage) -> DetectedCard? {
-        let request = VNDetectRectanglesRequest()
-        request.minimumAspectRatio = 1.2
-        request.maximumAspectRatio = 2.3
-        request.minimumSize = 0.15
-        request.quadratureTolerance = 25
-        request.maximumObservations = 4
+    /// 综合评分：面积越大、越接近身份证比例、置信度越高，得分越高。
+    private func score(_ card: DetectedCard, in image: CGImage, confidence: CGFloat) -> CGFloat {
+        let area = card.normalizedArea
+        guard area > 0.008 else { return 0 }
 
-        let handler = VNImageRequestHandler(cgImage: image, options: [:])
-        try? handler.perform([request])
+        let ratio = aspect(of: card, in: image)
+        let deviation = ratio > 0 ? min(1, abs(ratio - cardRatio) / cardRatio) : 1
+        let aspectFactor = max(0.25, 1 - deviation)
 
-        let candidates = (request.results ?? []).sorted {
-            $0.boundingBox.width * $0.boundingBox.height > $1.boundingBox.width * $1.boundingBox.height
+        return area * aspectFactor * (0.4 + 0.6 * confidence)
+    }
+
+    /// 用像素距离计算卡片宽高比（归一化坐标的 x/y 尺度不同，不能直接相除）。
+    private func aspect(of card: DetectedCard, in image: CGImage) -> CGFloat {
+        let w = CGFloat(image.width)
+        let h = CGFloat(image.height)
+        func distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat {
+            hypot((a.x - b.x) * w, (a.y - b.y) * h)
         }
-        guard let observation = candidates.first else { return nil }
+        let width = (distance(card.topLeft, card.topRight) + distance(card.bottomLeft, card.bottomRight)) / 2
+        let height = (distance(card.topLeft, card.bottomLeft) + distance(card.topRight, card.bottomRight)) / 2
+        return height > 0 ? width / height : 0
+    }
 
-        let card = DetectedCard(topLeft: observation.topLeft,
-                                topRight: observation.topRight,
-                                bottomRight: observation.bottomRight,
-                                bottomLeft: observation.bottomLeft)
-        return card.normalizedArea > 0.05 ? card : nil
+    /// 自动识别全部失败时的兜底：取画面中心、按身份证比例的矩形，保证一定能出图。
+    private func fallbackCard(in image: CGImage) -> DetectedCard {
+        let imageAspect = CGFloat(image.width) / CGFloat(image.height)
+        let widthRatio: CGFloat = 0.92
+        let heightRatio = min(0.92, widthRatio * imageAspect / cardRatio)
+        let x0 = (1 - widthRatio) / 2
+        let y0 = (1 - heightRatio) / 2
+        return DetectedCard(
+            topLeft: CGPoint(x: x0, y: y0 + heightRatio),
+            topRight: CGPoint(x: x0 + widthRatio, y: y0 + heightRatio),
+            bottomRight: CGPoint(x: x0 + widthRatio, y: y0),
+            bottomLeft: CGPoint(x: x0, y: y0)
+        )
     }
 
     // MARK: Mask
 
     /// 按证件四角绘制白色多边形遮罩。
-    /// Vision 坐标原点在左下，Core Graphics 绘制坐标原点也在左下，可直接换算。
+    /// Vision 坐标原点在左下，CGContext 绘制坐标原点也在左下，可直接换算。
     private func polygonMask(for card: DetectedCard, in image: CGImage) -> CGImage? {
         let width = image.width
         let height = image.height
@@ -229,7 +296,7 @@ final class CardCutoutService {
         guard let corrected = filter?.outputImage else { return nil }
 
         var extent = corrected.extent
-        let targetRatio: CGFloat = 85.6 / 53.98
+        let targetRatio: CGFloat = cardRatio
         if extent.width / extent.height > targetRatio {
             let newWidth = extent.height * targetRatio
             extent = CGRect(x: extent.minX + (extent.width - newWidth) / 2,

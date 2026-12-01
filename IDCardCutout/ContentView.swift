@@ -10,6 +10,7 @@ struct ContentView: View {
     @State private var showCamera = false
     @State private var isProcessing = false
     @State private var errorMessage: String?
+    @State private var fallbackWarning = false
     @State private var straighten = false
     @State private var showSaveAlert = false
     @State private var saveMessage = ""
@@ -25,6 +26,7 @@ struct ContentView: View {
                     optionsCard
                     actionButtons
                     if let errorMessage { errorView(errorMessage) }
+                    if fallbackWarning { fallbackView() }
                     tipsCard
                 }
                 .padding()
@@ -58,6 +60,9 @@ struct ContentView: View {
                 if newImage != nil {
                     resultImage = nil
                     errorMessage = nil
+                    fallbackWarning = false
+                    // 选好照片后自动开始抠图，无需再点按钮。
+                    Task { await process() }
                 }
             }
         }
@@ -250,6 +255,18 @@ struct ContentView: View {
         .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
     }
 
+    private func fallbackView() -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "info.circle.fill")
+                .foregroundStyle(.blue)
+            Text("未自动锁定证件边缘，已按画面中心裁剪。想更精确的话，让证件占满画面、四角清晰后重拍一张。")
+                .font(.subheadline)
+            Spacer(minLength: 0)
+        }
+        .padding()
+        .background(Color.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
+    }
+
     private var tipsCard: some View {
         DisclosureGroup("拍摄小贴士") {
             VStack(alignment: .leading, spacing: 6) {
@@ -286,7 +303,8 @@ struct ContentView: View {
             let result = try await Task.detached(priority: .userInitiated) {
                 try await CardCutoutService.shared.cutout(source, options: options)
             }.value
-            resultImage = result
+            resultImage = result.image
+            fallbackWarning = result.usedFallback
         } catch let error as LocalizedError {
             errorMessage = error.errorDescription ?? "处理失败"
         } catch {
