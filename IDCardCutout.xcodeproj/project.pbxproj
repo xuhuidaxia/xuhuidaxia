@@ -11,7 +11,7 @@
 		1C0000000000000000000002 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B0000000000000000000002 /* ContentView.swift */; };
 		1C0000000000000000000003 /* CardCutoutService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B0000000000000000000003 /* CardCutoutService.swift */; };
 		1C0000000000000000000004 /* ImageTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B0000000000000000000004 /* ImageTools.swift */; };
-		1C0000000000000000000007 /* ManualCropView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B0000000000000000000007 /* ManualCropView.swift */; };
+		1C000000000000000000000A /* ManualCropView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D0000000000000000000001 /* ManualCropView.swift */; };
 		1C0000000000000000000006 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 1B0000000000000000000006 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
@@ -20,10 +20,10 @@
 		1B0000000000000000000002 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		1B0000000000000000000003 /* CardCutoutService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardCutoutService.swift; sourceTree = "<group>"; };
 		1B0000000000000000000004 /* ImageTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageTools.swift; sourceTree = "<group>"; };
-		1B0000000000000000000007 /* ManualCropView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ManualCropView.swift; sourceTree = "<group>"; };
+		1D0000000000000000000001 /* ManualCropView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ManualCropView.swift; sourceTree = "<group>"; };
 		1B0000000000000000000005 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		1B0000000000000000000006 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
-		1B0000000000000000000007 /* IDCardCutout.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = IDCardCutout.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		1B0000000000000000000009 /* IDCardCutout.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = IDCardCutout.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -48,7 +48,7 @@
 		1A0000000000000000000003 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				1B0000000000000000000007 /* IDCardCutout.app */,
+				1B0000000000000000000009 /* IDCardCutout.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -60,7 +60,7 @@
 				1B0000000000000000000002 /* ContentView.swift */,
 				1B0000000000000000000003 /* CardCutoutService.swift */,
 				1B0000000000000000000004 /* ImageTools.swift */,
-				1B0000000000000000000007 /* ManualCropView.swift */,
+				1D0000000000000000000001 /* ManualCropView.swift */,
 				1B0000000000000000000006 /* Assets.xcassets */,
 				1B0000000000000000000005 /* Info.plist */,
 			);
@@ -84,7 +84,7 @@
 			);
 			name = IDCardCutout;
 			productName = IDCardCutout;
-			productReference = 1B0000000000000000000007 /* IDCardCutout.app */;
+			productReference = 1B0000000000000000000009 /* IDCardCutout.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -141,7 +141,7 @@
 				1C0000000000000000000002 /* ContentView.swift in Sources */,
 				1C0000000000000000000003 /* CardCutoutService.swift in Sources */,
 				1C0000000000000000000004 /* ImageTools.swift in Sources */,
-				1C0000000000000000000007 /* ManualCropView.swift in Sources */,
+				1C000000000000000000000A /* ManualCropView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

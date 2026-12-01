@@ -133,7 +133,7 @@ final class CardCutoutService {
         }
 
         let finalImage: CGImage
-        if options.straighten {
+        if straighten {
             finalImage = rectify(masked, using: card) ?? crop(toCardBounds: masked, card: card) ?? masked
         } else {
             finalImage = crop(toCardBounds: masked, card: card) ?? masked
