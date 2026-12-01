@@ -281,7 +281,7 @@ struct ContentView: View {
         isProcessing = true
         errorMessage = nil
 
-        let options = CutoutOptions(straighten: straighten, trimTransparent: true)
+        let options = CutoutOptions(straighten: straighten)
         do {
             let result = try await Task.detached(priority: .userInitiated) {
                 try await CardCutoutService.shared.cutout(source, options: options)
