@@ -333,6 +333,9 @@ struct ContentView: View {
         resultImage = result.image
         isProcessing = false
         showManualCrop = false
+        // 明确告知下一步，避免用户以为「按此区域抠图」就是保存
+        saveMessage = "抠图完成！请点击下方「保存到相册」保存透明背景图片。"
+        showSaveAlert = true
     }
 
     private func process() async {
