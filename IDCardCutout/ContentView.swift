@@ -27,6 +27,9 @@ struct ContentView: View {
     @State private var manualDone = false
     /// 记录上次结果来自手动框选还是自动识别，切换选项时按同样方式重算
     @State private var lastResultWasManual = false
+    /// 自检报告
+    @State private var diagnoseText = ""
+    @State private var showDiagnose = false
 
     var body: some View {
         NavigationStack {
@@ -36,6 +39,7 @@ struct ContentView: View {
                     previewCard
                     optionsCard
                     actionButtons
+                    diagnoseCard
                     if manualDone { manualDoneBanner() }
                     if let errorMessage { errorView(errorMessage) }
                     if fallbackWarning { fallbackView() }
@@ -48,7 +52,7 @@ struct ContentView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Text("v3.0")
+                    Text("v4.0")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -211,6 +215,41 @@ struct ContentView: View {
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    /// 自检卡片：把抠图每个环节的真实数据显示出来，便于定位问题。
+    private var diagnoseCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                runDiagnose()
+            } label: {
+                Label("一键自检（排查为什么抠图不工作）", systemImage: "ladybug.fill")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .disabled(sourceImage == nil)
+
+            if showDiagnose {
+                Text(diagnoseText)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .padding()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+            }
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func runDiagnose() {
+        guard let source = sourceImage else { return }
+        let text = CardCutoutService.shared.diagnose(source)
+        diagnoseText = text
+        showDiagnose = true
     }
 
     private var actionButtons: some View {

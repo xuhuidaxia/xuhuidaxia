@@ -81,6 +81,40 @@ final class CardCutoutService {
 
     // MARK: Public
 
+    /// 自检：返回抠图流水线每个环节的真实数据，方便定位「无法抠图」到底卡在哪一步。
+    func diagnose(_ image: UIImage) -> String {
+        guard let oriented = Self.normalizedCGImage(from: image) else {
+            return "原图读取失败"
+        }
+        var lines: [String] = []
+        lines.append("原图尺寸：\(oriented.width)×\(oriented.height)")
+
+        // 自动检测到几组四角
+        let request = VNDetectRectanglesRequest()
+        request.minimumAspectRatio = 1.10
+        request.maximumAspectRatio = 2.60
+        request.minimumSize = 0.02
+        request.quadratureTolerance = 50
+        request.maximumObservations = 12
+        try? VNImageRequestHandler(cgImage: oriented, options: [:]).perform([request])
+        let detectCount = request.results?.count ?? 0
+        lines.append("自动检测矩形数：\(detectCount)")
+        lines.append("最佳检测结果：\(detectBestCard(in: oriented) == nil ? "无" : "有")")
+
+        // 用默认四角跑一次，看输出有没有透明背景
+        let corners = CardCorners()
+        let manual = cutout(image, manualCorners: corners, straighten: false)
+        if let cg = manual.image.cgImage {
+            let info = cg.alphaInfo
+            let hasAlpha = (info == .premultipliedLast || info == .premultipliedFirst ||
+                            info == .last || info == .first || info == .alphaOnly)
+            lines.append("默认四角输出：\(cg.width)×\(cg.height)，透明通道：\(hasAlpha ? "有" : "无")")
+        } else {
+            lines.append("默认四角输出：无 CGImage")
+        }
+        return lines.joined(separator: "\n")
+    }
+
     func cutout(_ image: UIImage, options: CutoutOptions = CutoutOptions()) async throws -> CutoutResult {
         guard let oriented = Self.normalizedCGImage(from: image) else {
             throw CutoutError.invalidImage
@@ -111,23 +145,11 @@ final class CardCutoutService {
 
     private func finishCutout(_ oriented: CGImage, card: DetectedCard, scale: CGFloat,
                               straighten: Bool, usedFallback: Bool) -> CutoutResult {
-        guard var mask = polygonMask(for: card, in: oriented) else {
-            return CutoutResult(image: UIImage(cgImage: oriented, scale: scale, orientation: .up),
-                                usedFallback: true)
-        }
-
-        // 轻微羽化 0.6px，让边缘更自然，同时不改变证件形状。
-        let blurred = CIImage(cgImage: mask).applyingFilter(
-            "CIGaussianBlur",
-            parameters: [kCIInputRadiusKey: 0.6]
-        )
-        // 高斯模糊会向外扩展 extent，必须按原图尺寸取回，保证 mask 与图像等大。
-        let originalExtent = CGRect(x: 0, y: 0, width: oriented.width, height: oriented.height)
-        if let softened = ciContext.createCGImage(blurred, from: originalExtent) {
-            mask = softened
-        }
-
-        guard let masked = oriented.masking(mask) else {
+        // 直接用多边形遮罩合成，不经过 Core Image。
+        // 之前先用 CIGaussianBlur 做羽化，在部分设备上会让遮罩的 alpha 异常，
+        // 导致合成结果整片不透明（看起来"没抠图"）。去掉后行为确定、可预期。
+        guard let mask = polygonMask(for: card, in: oriented),
+              let masked = oriented.masking(mask) else {
             return CutoutResult(image: UIImage(cgImage: oriented, scale: scale, orientation: .up),
                                 usedFallback: true)
         }
