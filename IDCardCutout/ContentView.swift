@@ -293,7 +293,7 @@ struct ContentView: View {
             Image(systemName: "checkmark.circle.fill")
                 .foregroundStyle(.green)
             VStack(alignment: .leading, spacing: 3) {
-                Text("手动抠图完成")
+                Text(lastResultWasManual ? "手动框选抠图完成" : "抠图完成")
                     .font(.subheadline)
                     .fontWeight(.semibold)
                 Text("透明背景图片已生成，请点下方「保存到相册」保存，或点「分享」发送。")
