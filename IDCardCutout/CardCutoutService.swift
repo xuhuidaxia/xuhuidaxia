@@ -1,0 +1,250 @@
+import Foundation
+import UIKit
+import Vision
+import CoreImage
+import CoreVideo
+
+// MARK: - Errors
+
+enum CutoutError: LocalizedError {
+    case noCardFound
+    case invalidImage
+    case processingFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .noCardFound:
+            return "没有识别到证件。请让证件完整入镜、光线充足，并尽量让证件与背景有明显色差。"
+        case .invalidImage:
+            return "无法读取这张图片，请换一张试试。"
+        case .processingFailed(let detail):
+            return "处理失败：\(detail)"
+        }
+    }
+}
+
+// MARK: - Options
+
+struct CutoutOptions {
+    /// 自动检测证件四个角并做透视拉正
+    var straighten: Bool = false
+}
+
+// MARK: - Detected card
+
+/// 四角坐标均为 Vision 归一化坐标（原点在左下角）。
+private struct DetectedCard {
+    let topLeft: CGPoint
+    let topRight: CGPoint
+    let bottomRight: CGPoint
+    let bottomLeft: CGPoint
+
+    var normalizedArea: CGFloat {
+        let width = (topRight.x - topLeft.x + bottomRight.x - bottomLeft.x) / 2
+        let height = (bottomLeft.y - topLeft.y + bottomRight.y - topRight.y) / 2
+        return max(0, width * height)
+    }
+}
+
+// MARK: - Service
+
+/// 完全在设备本地运行的证件抠图服务。
+/// 使用 Apple Vision 的文档分割 / 矩形检测定位证件四角，
+/// 再用多边形遮罩精确抠出证件，不上传任何图像数据。
+final class CardCutoutService {
+
+    static let shared = CardCutoutService()
+
+    private let ciContext = CIContext(options: nil)
+
+    // MARK: Public
+
+    func cutout(_ image: UIImage, options: CutoutOptions = CutoutOptions()) async throws -> UIImage {
+        guard let oriented = Self.normalizedCGImage(from: image) else {
+            throw CutoutError.invalidImage
+        }
+
+        let card = detectCard(in: oriented) ?? detectRectangle(in: oriented)
+        guard let card else { throw CutoutError.noCardFound }
+
+        guard var mask = polygonMask(for: card, in: oriented) else {
+            throw CutoutError.processingFailed("生成遮罩失败")
+        }
+
+        // 轻微羽化 0.6px，让边缘更自然，同时不改变证件形状。
+        let blurred = CIImage(cgImage: mask).applyingFilter(
+            "CIGaussianBlur",
+            parameters: [kCIInputRadiusKey: 0.6]
+        )
+        // 高斯模糊会向外扩展 extent，必须按原图尺寸取回，保证 mask 与图像等大。
+        let originalExtent = CGRect(x: 0, y: 0, width: oriented.width, height: oriented.height)
+        if let softened = ciContext.createCGImage(blurred, from: originalExtent) {
+            mask = softened
+        }
+
+        guard let masked = oriented.masking(mask) else {
+            throw CutoutError.processingFailed("合成透明图像失败")
+        }
+
+        let finalImage: CGImage
+        if options.straighten {
+            finalImage = rectify(masked, using: card) ?? crop(toCardBounds: masked, card: card) ?? masked
+        } else {
+            finalImage = crop(toCardBounds: masked, card: card) ?? masked
+        }
+
+        return UIImage(cgImage: finalImage, scale: image.scale, orientation: .up)
+    }
+
+    // MARK: Orientation
+
+    private static func normalizedCGImage(from image: UIImage) -> CGImage? {
+        if image.imageOrientation == .up { return image.cgImage }
+        return UIGraphicsImageRenderer(size: image.size).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: image.size))
+        }.cgImage
+    }
+
+    // MARK: Detection
+
+    /// 首选：Apple 专门针对文稿/证件优化的文档分割请求。
+    private func detectCard(in image: CGImage) -> DetectedCard? {
+        let request = VNDetectDocumentSegmentationRequest()
+        let handler = VNImageRequestHandler(cgImage: image, options: [:])
+        try? handler.perform([request])
+
+        let candidates = (request.results ?? []).sorted { $0.confidence > $1.confidence }
+        guard let observation = candidates.first,
+              observation.confidence > 0.5 else { return nil }
+
+        let card = DetectedCard(topLeft: observation.topLeft,
+                                topRight: observation.topRight,
+                                bottomRight: observation.bottomRight,
+                                bottomLeft: observation.bottomLeft)
+        return card.normalizedArea > 0.05 ? card : nil
+    }
+
+    /// 回退：通用矩形检测，按面积取最大的一个。
+    private func detectRectangle(in image: CGImage) -> DetectedCard? {
+        let request = VNDetectRectanglesRequest()
+        request.minimumAspectRatio = 1.2
+        request.maximumAspectRatio = 2.3
+        request.minimumSize = 0.15
+        request.quadratureTolerance = 25
+        request.maximumObservations = 4
+
+        let handler = VNImageRequestHandler(cgImage: image, options: [:])
+        try? handler.perform([request])
+
+        let candidates = (request.results ?? []).sorted {
+            $0.boundingBox.width * $0.boundingBox.height > $1.boundingBox.width * $1.boundingBox.height
+        }
+        guard let observation = candidates.first else { return nil }
+
+        let card = DetectedCard(topLeft: observation.topLeft,
+                                topRight: observation.topRight,
+                                bottomRight: observation.bottomRight,
+                                bottomLeft: observation.bottomLeft)
+        return card.normalizedArea > 0.05 ? card : nil
+    }
+
+    // MARK: Mask
+
+    /// 按证件四角绘制白色多边形遮罩。
+    /// Vision 坐标原点在左下，Core Graphics 绘制坐标原点也在左下，可直接换算。
+    private func polygonMask(for card: DetectedCard, in image: CGImage) -> CGImage? {
+        let width = image.width
+        let height = image.height
+        // 使用带 alpha 的 RGB 遮罩：背景纯黑全透明、证件纯白不透明。
+        // 这样无论 Quartz 按 alpha 还是按亮度解释遮罩，结果都正确。
+        guard let context = CGContext(data: nil,
+                                      width: width,
+                                      height: height,
+                                      bitsPerComponent: 8,
+                                      bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+
+        context.setFillColor(red: 0, green: 0, blue: 0, alpha: 0)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: card.topLeft.x * CGFloat(width),
+                              y: card.topLeft.y * CGFloat(height)))
+        path.addLine(to: CGPoint(x: card.topRight.x * CGFloat(width),
+                                 y: card.topRight.y * CGFloat(height)))
+        path.addLine(to: CGPoint(x: card.bottomRight.x * CGFloat(width),
+                                 y: card.bottomRight.y * CGFloat(height)))
+        path.addLine(to: CGPoint(x: card.bottomLeft.x * CGFloat(width),
+                                 y: card.bottomLeft.y * CGFloat(height)))
+        path.closeSubpath()
+        context.addPath(path)
+        context.fillPath()
+
+        return context.makeImage()
+    }
+
+    // MARK: Cropping
+
+    private func crop(toCardBounds image: CGImage, card: DetectedCard) -> CGImage? {
+        let xs = [card.topLeft.x, card.topRight.x, card.bottomRight.x, card.bottomLeft.x]
+        let ys = [card.topLeft.y, card.topRight.y, card.bottomRight.y, card.bottomLeft.y]
+        guard let minX = xs.min(), let maxX = xs.max(), let minY = ys.min(), let maxY = ys.max() else {
+            return nil
+        }
+
+        let width = CGFloat(image.width)
+        let height = CGFloat(image.height)
+        let pad: CGFloat = 2
+        // Vision 的 Y 轴朝上，CGImage 裁剪坐标 Y 轴朝下。
+        var rect = CGRect(x: minX * width - pad,
+                          y: (1 - maxY) * height - pad,
+                          width: (maxX - minX) * width + pad * 2,
+                          height: (maxY - minY) * height + pad * 2)
+        rect = rect.intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        guard !rect.isNull, rect.width > 1, rect.height > 1 else { return nil }
+        return image.cropping(to: rect)
+    }
+
+    // MARK: Perspective correction
+
+    /// 把证件四角拉正，并按身份证标准比例裁切。
+    private func rectify(_ image: CGImage, using card: DetectedCard) -> CGImage? {
+        let source = CIImage(cgImage: image)
+        let width = CGFloat(image.width)
+        let height = CGFloat(image.height)
+
+        let filter = CIFilter(name: "CIPerspectiveCorrection")
+        filter?.setValue(source, forKey: kCIInputImageKey)
+        filter?.setValue(CIVector(x: card.topLeft.x * width, y: card.topLeft.y * height),
+                         forKey: "inputTopLeft")
+        filter?.setValue(CIVector(x: card.topRight.x * width, y: card.topRight.y * height),
+                         forKey: "inputTopRight")
+        filter?.setValue(CIVector(x: card.bottomLeft.x * width, y: card.bottomLeft.y * height),
+                         forKey: "inputBottomLeft")
+        filter?.setValue(CIVector(x: card.bottomRight.x * width, y: card.bottomRight.y * height),
+                         forKey: "inputBottomRight")
+
+        guard let corrected = filter?.outputImage else { return nil }
+
+        var extent = corrected.extent
+        let targetRatio: CGFloat = 85.6 / 53.98
+        if extent.width / extent.height > targetRatio {
+            let newWidth = extent.height * targetRatio
+            extent = CGRect(x: extent.minX + (extent.width - newWidth) / 2,
+                            y: extent.minY,
+                            width: newWidth,
+                            height: extent.height)
+        } else {
+            let newHeight = extent.width / targetRatio
+            extent = CGRect(x: extent.minX,
+                            y: extent.minY + (extent.height - newHeight) / 2,
+                            width: extent.width,
+                            height: newHeight)
+        }
+        extent = extent.intersection(corrected.extent)
+        guard !extent.isNull, extent.width > 1, extent.height > 1 else { return nil }
+        return ciContext.createCGImage(corrected, from: extent)
+    }
+}

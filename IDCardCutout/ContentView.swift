@@ -1,0 +1,310 @@
+import SwiftUI
+import PhotosUI
+
+@MainActor
+struct ContentView: View {
+
+    @State private var sourceImage: UIImage?
+    @State private var resultImage: UIImage?
+    @State private var photoItem: PhotosPickerItem?
+    @State private var showCamera = false
+    @State private var isProcessing = false
+    @State private var errorMessage: String?
+    @State private var straighten = false
+    @State private var showSaveAlert = false
+    @State private var saveMessage = ""
+    @State private var showShare = false
+    @State private var shareImage: UIImage?
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 18) {
+                    privacyBanner
+                    previewCard
+                    optionsCard
+                    actionButtons
+                    if let errorMessage { errorView(errorMessage) }
+                    tipsCard
+                }
+                .padding()
+            }
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("证件抠图")
+            .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $showCamera) {
+                CameraPicker(selectedImage: $sourceImage)
+            }
+            .sheet(isPresented: $showShare) {
+                if let image = shareImage {
+                    ShareSheet(items: [image])
+                }
+            }
+            .alert("保存结果", isPresented: $showSaveAlert) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text(saveMessage)
+            }
+            .onChange(of: photoItem) { newItem in
+                guard let newItem else { return }
+                Task {
+                    if let data = try? await newItem.loadTransferable(type: Data.self),
+                       let image = UIImage(data: data) {
+                        sourceImage = image
+                    }
+                }
+            }
+            .onChange(of: sourceImage) { newImage in
+                if newImage != nil {
+                    resultImage = nil
+                    errorMessage = nil
+                }
+            }
+        }
+    }
+
+    // MARK: Sections
+
+    private var privacyBanner: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "hand.raised.fill")
+                .font(.title2)
+                .foregroundStyle(.green)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("100% 本地处理")
+                    .font(.headline)
+                Text("证件照片不会上传网络，全部计算都在你的手机上完成。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var previewCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("预览")
+                    .font(.headline)
+                Spacer()
+                if resultImage != nil {
+                    Text("透明背景")
+                        .font(.caption)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.green.opacity(0.15), in: Capsule())
+                        .foregroundStyle(.green)
+                }
+            }
+
+            ZStack {
+                Checkerboard()
+
+                if let result = resultImage {
+                    Image(uiImage: result)
+                        .resizable()
+                        .scaledToFit()
+                        .padding(24)
+                } else if let source = sourceImage {
+                    Image(uiImage: source)
+                        .resizable()
+                        .scaledToFit()
+                        .padding(24)
+                    VStack {
+                        Spacer()
+                        Text("原图 · 尚未抠图")
+                            .font(.caption)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(.ultraThinMaterial, in: Capsule())
+                    }
+                    .padding(.bottom, 10)
+                } else {
+                    VStack(spacing: 10) {
+                        Image(systemName: "creditcard.and.123")
+                            .font(.system(size: 52))
+                            .foregroundStyle(.tertiary)
+                        Text("选择一张证件照片开始")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .frame(height: 300)
+            .background(Color(.secondarySystemGroupedBackground))
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .overlay {
+                RoundedRectangle(cornerRadius: 16).stroke(.quaternary, lineWidth: 1)
+            }
+            .overlay {
+                if isProcessing {
+                    ZStack {
+                        Color.black.opacity(0.25)
+                            .clipShape(RoundedRectangle(cornerRadius: 16))
+                        VStack(spacing: 12) {
+                            ProgressView()
+                                .controlSize(.large)
+                            Text("正在识别证件…")
+                                .font(.subheadline)
+                                .foregroundStyle(.primary)
+                        }
+                        .padding()
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                    }
+                }
+            }
+        }
+    }
+
+    private var optionsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("抠图选项")
+                .font(.headline)
+            Toggle(isOn: $straighten) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("自动拉正")
+                    Text("校正倾斜的证件；如果识别失败会自动跳过。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .disabled(isProcessing)
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var actionButtons: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 12) {
+                PhotosPicker(selection: $photoItem, matching: .images) {
+                    Label("相册", systemImage: "photo")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+
+                Button {
+                    showCamera = true
+                } label: {
+                    Label("拍照", systemImage: "camera")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+            }
+
+            Button {
+                Task { await process() }
+            } label: {
+                HStack(spacing: 8) {
+                    if isProcessing {
+                        ProgressView()
+                    }
+                    Label(isProcessing ? "正在抠图…" : "开始抠图", systemImage: "wand.and.stars")
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(sourceImage == nil || isProcessing)
+
+            if resultImage != nil {
+                HStack(spacing: 12) {
+                    Button {
+                        Task { await saveResult() }
+                    } label: {
+                        Label("保存到相册", systemImage: "square.and.arrow.down")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+
+                    Button {
+                        shareImage = resultImage
+                        showShare = true
+                    } label: {
+                        Label("分享", systemImage: "square.and.arrow.up")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                }
+            }
+        }
+    }
+
+    private func errorView(_ message: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            Text(message)
+                .font(.subheadline)
+            Spacer(minLength: 0)
+        }
+        .padding()
+        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var tipsCard: some View {
+        DisclosureGroup("拍摄小贴士") {
+            VStack(alignment: .leading, spacing: 6) {
+                tip("证件完整入镜，四角尽量清晰")
+                tip("背景与证件颜色差异越大，识别越准")
+                tip("避免强反光、阴影或手指遮挡边缘")
+                tip("光线均匀时抠图边缘更干净")
+            }
+            .padding(.top, 8)
+        }
+        .font(.subheadline)
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func tip(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Text("•")
+            Text(text)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+
+    // MARK: Actions
+
+    private func process() async {
+        guard let source = sourceImage else { return }
+        isProcessing = true
+        errorMessage = nil
+
+        let options = CutoutOptions(straighten: straighten, trimTransparent: true)
+        do {
+            let result = try await Task.detached(priority: .userInitiated) {
+                try await CardCutoutService.shared.cutout(source, options: options)
+            }.value
+            resultImage = result
+        } catch let error as LocalizedError {
+            errorMessage = error.errorDescription ?? "处理失败"
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isProcessing = false
+    }
+
+    private func saveResult() async {
+        guard let result = resultImage else { return }
+        do {
+            try await PhotoSaver.save(result)
+            saveMessage = "已保存到相册（PNG，背景透明）。"
+        } catch let error as LocalizedError {
+            saveMessage = error.errorDescription ?? "保存失败"
+        } catch {
+            saveMessage = "保存失败：\(error.localizedDescription)"
+        }
+        showSaveAlert = true
+    }
+}
