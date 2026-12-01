@@ -20,33 +20,33 @@ jobs:
       - name: Show toolchain
         run: xcodebuild -version
 
-      - name: Build app (code signing disabled)
+      - name: Archive app (code signing disabled)
         run: |
           set -euo pipefail
-          echo "=== build start $(date) ==="
-          mkdir -p "$RUNNER_TEMP/build"
           xcodebuild \
             -project IDCardCutout.xcodeproj \
             -scheme IDCardCutout \
             -configuration Release \
-            -sdk iphoneos \
-            -derivedDataPath "$RUNNER_TEMP/build" \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/IDCardCutout.xcarchive" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGN_IDENTITY="" \
-            build
-          echo "=== build done $(date) ==="
+            clean archive
 
       - name: PackageIPA
         run: |
           set -euo pipefail
-          APP=$(find "$RUNNER_TEMP/build/Build/Products" -maxdepth 2 -name "IDCardCutout.app" -type d | head -1)
-          if [ -z "$APP" ] || [ ! -d "$APP" ]; then
-            echo "Built app not found"; find "$RUNNER_TEMP/build" -name "*.app" -print; exit 1
+          APP="$RUNNER_TEMP/IDCardCutout.xcarchive/Products/Applications/IDCardCutout.app"
+          if [ ! -d "$APP" ]; then
+            echo "Archive output not found at $APP"
+            find "$RUNNER_TEMP" -maxdepth 4 -name "*.app" -print
+            exit 1
           fi
           mkdir -p Payload
           cp -R "$APP" Payload/
           zip -qry IDCardCutout.ipa Payload
           ls -lh IDCardCutout.ipa
+          unzip -l IDCardCutout.ipa | head -20
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
