@@ -1,27 +1,50 @@
 import SwiftUI
 
-/// 手动框选视图：用户拖动四个角点对准证件，四角归一化坐标存回 corners。
+/// 手动框选视图：拖动四个蓝点对准证件四角。
+/// 采用「位移增量（translation）」更新位置，不依赖坐标系，拖动稳定跟手。
 struct ManualCropView: View {
     let image: UIImage
     @Binding var corners: CardCorners
     let onConfirm: () -> Void
 
-    @State private var topLeft = CGPoint.zero
-    @State private var topRight = CGPoint.zero
-    @State private var bottomRight = CGPoint.zero
-    @State private var bottomLeft = CGPoint.zero
-    @State private var imageRect: CGRect = .zero
-
-    /// 命名坐标空间：让 DragGesture 的 location 与图片显示区域使用同一坐标系。
-    private let spaceName = "ManualCropArea"
-
-    private enum Corner {
+    private enum Corner: Equatable {
         case topLeft, topRight, bottomRight, bottomLeft
     }
 
+    private struct CornerPoints {
+        var topLeft = CGPoint.zero
+        var topRight = CGPoint.zero
+        var bottomRight = CGPoint.zero
+        var bottomLeft = CGPoint.zero
+
+        func value(for corner: Corner) -> CGPoint {
+            switch corner {
+            case .topLeft: return topLeft
+            case .topRight: return topRight
+            case .bottomRight: return bottomRight
+            case .bottomLeft: return bottomLeft
+            }
+        }
+
+        mutating func set(_ point: CGPoint, for corner: Corner) {
+            switch corner {
+            case .topLeft: topLeft = point
+            case .topRight: topRight = point
+            case .bottomRight: bottomRight = point
+            case .bottomLeft: bottomLeft = point
+            }
+        }
+    }
+
+    @State private var points = CornerPoints()
+    @State private var imageRect: CGRect = .zero
+    /// 当前正在拖动的角，以及它开始拖动时的位置（增量方案的基准）。
+    @State private var draggingCorner: Corner?
+    @State private var dragOrigin: CGPoint = .zero
+
     var body: some View {
         VStack(spacing: 12) {
-            Text("拖动四个蓝点，让框紧贴证件四角")
+            Text("按住并拖动四个蓝点，让黄色框紧贴证件四角")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
 
@@ -34,24 +57,31 @@ struct ManualCropView: View {
                         .resizable()
                         .scaledToFit()
 
+                    // 半透明填充，直观看到将保留的区域
                     Path { path in
-                        path.move(to: topLeft)
-                        path.addLine(to: topRight)
-                        path.addLine(to: bottomRight)
-                        path.addLine(to: bottomLeft)
+                        path.move(to: displayPoint(.topLeft, fit: fit))
+                        path.addLine(to: displayPoint(.topRight, fit: fit))
+                        path.addLine(to: displayPoint(.bottomRight, fit: fit))
+                        path.addLine(to: displayPoint(.bottomLeft, fit: fit))
+                        path.closeSubpath()
+                    }
+                    .fill(Color.yellow.opacity(0.18))
+
+                    Path { path in
+                        path.move(to: displayPoint(.topLeft, fit: fit))
+                        path.addLine(to: displayPoint(.topRight, fit: fit))
+                        path.addLine(to: displayPoint(.bottomRight, fit: fit))
+                        path.addLine(to: displayPoint(.bottomLeft, fit: fit))
                         path.closeSubpath()
                     }
                     .stroke(Color.yellow, lineWidth: 3)
 
-                    handle(.topLeft, point: $topLeft, fit: fit)
-                    handle(.topRight, point: $topRight, fit: fit)
-                    handle(.bottomRight, point: $bottomRight, fit: fit)
-                    handle(.bottomLeft, point: $bottomLeft, fit: fit)
+                    handle(.topLeft, fit: fit)
+                    handle(.topRight, fit: fit)
+                    handle(.bottomRight, fit: fit)
+                    handle(.bottomLeft, fit: fit)
                 }
-                .coordinateSpace(name: spaceName)
-                .onAppear {
-                    sync(from: corners, fit: fit)
-                }
+                .onAppear { sync(from: corners, fit: fit) }
                 .onChange(of: geo.size) { newSize in
                     let newFit = fittedImageRect(in: CGRect(origin: .zero, size: newSize))
                     sync(from: corners, fit: newFit)
@@ -63,6 +93,7 @@ struct ManualCropView: View {
             HStack(spacing: 12) {
                 Button {
                     corners = CardCorners()
+                    points = CornerPoints()
                     sync(from: corners, fit: imageRect)
                 } label: {
                     Label("重置", systemImage: "arrow.counterclockwise")
@@ -85,17 +116,79 @@ struct ManualCropView: View {
         .padding()
     }
 
+    /// 显示的角点位置：优先用已保存的位置，未初始化时按归一化坐标实时计算。
+    private func displayPoint(_ corner: Corner, fit: CGRect) -> CGPoint {
+        let stored = points.value(for: corner)
+        if stored != .zero { return stored }
+        return toScreen(normalizedValue(corner), in: fit)
+    }
+
+    private func normalizedValue(_ corner: Corner) -> CGPoint {
+        switch corner {
+        case .topLeft: return corners.topLeft
+        case .topRight: return corners.topRight
+        case .bottomRight: return corners.bottomRight
+        case .bottomLeft: return corners.bottomLeft
+        }
+    }
+
+    @ViewBuilder
+    private func handle(_ corner: Corner, fit: CGRect) -> some View {
+        let position = displayPoint(corner, fit: fit)
+        Circle()
+            .fill(Color.blue)
+            .overlay(Circle().stroke(Color.white, lineWidth: 2))
+            .frame(width: 30, height: 30)
+            // 扩大可点击区域，避免手指点不准
+            .contentShape(Rectangle().size(CGSize(width: 56, height: 56)))
+            .position(position)
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        if draggingCorner != corner {
+                            draggingCorner = corner
+                            // 用当前显示位置作为基准，translation 作为增量
+                            dragOrigin = position
+                        }
+                        let moved = CGPoint(
+                            x: dragOrigin.x + value.translation.width,
+                            y: dragOrigin.y + value.translation.height
+                        )
+                        let clamped = CGPoint(
+                            x: min(max(moved.x, fit.minX), fit.maxX),
+                            y: min(max(moved.y, fit.minY), fit.maxY)
+                        )
+                        points.set(clamped, for: corner)
+                        let norm = normalize(clamped, in: fit)
+                        apply(norm, to: corner)
+                    }
+                    .onEnded { _ in
+                        draggingCorner = nil
+                    }
+            )
+    }
+
+    private func apply(_ point: CGPoint, to corner: Corner) {
+        switch corner {
+        case .topLeft: corners.topLeft = point
+        case .topRight: corners.topRight = point
+        case .bottomRight: corners.bottomRight = point
+        case .bottomLeft: corners.bottomLeft = point
+        }
+    }
+
     /// 用归一化坐标刷新四个角的屏幕位置。
     private func sync(from corners: CardCorners, fit: CGRect) {
         guard fit.width > 0, fit.height > 0 else { return }
         imageRect = fit
-        topLeft = toScreen(corners.topLeft, in: fit)
-        topRight = toScreen(corners.topRight, in: fit)
-        bottomRight = toScreen(corners.bottomRight, in: fit)
-        bottomLeft = toScreen(corners.bottomLeft, in: fit)
+        // 拖动中不重置，避免打断手势
+        if draggingCorner != nil { return }
+        points.topLeft = toScreen(corners.topLeft, in: fit)
+        points.topRight = toScreen(corners.topRight, in: fit)
+        points.bottomRight = toScreen(corners.bottomRight, in: fit)
+        points.bottomLeft = toScreen(corners.bottomLeft, in: fit)
     }
 
-    /// 图片按 scaledToFit 居中显示后，实际占据的矩形区域。
     private func fittedImageRect(in box: CGRect) -> CGRect {
         let iw = image.size.width
         let ih = image.size.height
@@ -119,39 +212,11 @@ struct ManualCropView: View {
         )
     }
 
-    @ViewBuilder
-    private func handle(_ corner: Corner, point: Binding<CGPoint>, fit: CGRect) -> some View {
-        Circle()
-            .fill(Color.blue)
-            .overlay(Circle().stroke(Color.white, lineWidth: 2))
-            .frame(width: 32, height: 32)
-            .position(point.wrappedValue)
-            .gesture(
-                DragGesture(coordinateSpace: .named(spaceName))
-                    .onChanged { value in
-                        // value.location 现在相对于命名坐标空间（即图片显示区域），
-                        // 与 fit 的坐标系完全一致。
-                        let clamped = CGPoint(
-                            x: min(max(value.location.x, fit.minX), fit.maxX),
-                            y: min(max(value.location.y, fit.minY), fit.maxY)
-                        )
-                        point.wrappedValue = clamped
-                        let norm = normalize(clamped, in: fit)
-                        switch corner {
-                        case .topLeft: corners.topLeft = norm
-                        case .topRight: corners.topRight = norm
-                        case .bottomRight: corners.bottomRight = norm
-                        case .bottomLeft: corners.bottomLeft = norm
-                        }
-                    }
-            )
-    }
-
     private func commitCorners() {
         guard imageRect.width > 0, imageRect.height > 0 else { return }
-        corners.topLeft = normalize(topLeft, in: imageRect)
-        corners.topRight = normalize(topRight, in: imageRect)
-        corners.bottomRight = normalize(bottomRight, in: imageRect)
-        corners.bottomLeft = normalize(bottomLeft, in: imageRect)
+        corners.topLeft = normalize(displayPoint(.topLeft, fit: imageRect), in: imageRect)
+        corners.topRight = normalize(displayPoint(.topRight, fit: imageRect), in: imageRect)
+        corners.bottomRight = normalize(displayPoint(.bottomRight, fit: imageRect), in: imageRect)
+        corners.bottomLeft = normalize(displayPoint(.bottomLeft, fit: imageRect), in: imageRect)
     }
 }
