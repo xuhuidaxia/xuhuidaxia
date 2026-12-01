@@ -10,8 +10,8 @@ on:
 jobs:
   build:
     name: Build unsigned IPA
-    runs-on: macos-latest
-    timeout-minutes: 40
+    runs-on: macos-14
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -23,6 +23,7 @@ jobs:
       - name: Archive app (code signing disabled)
         run: |
           set -euo pipefail
+          echo "=== start archive $(date) ==="
           xcodebuild \
             -project IDCardCutout.xcodeproj \
             -scheme IDCardCutout \
@@ -31,7 +32,8 @@ jobs:
             -archivePath "$RUNNER_TEMP/IDCardCutout.xcarchive" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGN_IDENTITY="" \
-            clean archive
+            archive
+          echo "=== archive done $(date) ==="
 
       - name: PackageIPA
         run: |
