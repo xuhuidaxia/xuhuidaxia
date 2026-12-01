@@ -25,6 +25,8 @@ struct ContentView: View {
     @State private var showManualCrop = false
     @State private var manualCorners = CardCorners()
     @State private var manualDone = false
+    /// 记录上次结果来自手动框选还是自动识别，切换选项时按同样方式重算
+    @State private var lastResultWasManual = false
 
     var body: some View {
         NavigationStack {
@@ -194,6 +196,10 @@ struct ContentView: View {
                 }
             }
             .disabled(isProcessing)
+            // 切换开关后立即按当前结果的方式重新抠图，让设置马上生效
+            .onChange(of: straighten) { _ in
+                reprocessAfterOptionChange()
+            }
         }
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -354,6 +360,7 @@ struct ContentView: View {
         errorMessage = nil
         fallbackWarning = false
         manualDone = false
+        lastResultWasManual = true
         Task.detached(priority: .userInitiated) {
             let result = CardCutoutService.shared.cutout(
                 source, manualCorners: selected, straighten: shouldStraighten
@@ -363,6 +370,16 @@ struct ContentView: View {
                 isProcessing = false
                 manualDone = true
             }
+        }
+    }
+
+    /// 切换「自动拉正」等选项后，按上次结果的方式（自动/手动）重新抠图。
+    private func reprocessAfterOptionChange() {
+        guard sourceImage != nil, resultImage != nil, !isProcessing else { return }
+        if lastResultWasManual {
+            processManual()
+        } else {
+            Task { await process() }
         }
     }
 
@@ -378,6 +395,7 @@ struct ContentView: View {
             }.value
             resultImage = result.image
             fallbackWarning = result.usedFallback
+            lastResultWasManual = false
         } catch let error as LocalizedError {
             errorMessage = error.errorDescription ?? "处理失败"
         } catch {
