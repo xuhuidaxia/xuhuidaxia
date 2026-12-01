@@ -30,6 +30,14 @@ struct CutoutOptions {
     var straighten: Bool = false
 }
 
+/// 手动框选的四个角点，归一化坐标，原点在左上（与屏幕坐标系一致）。
+struct CardCorners {
+    var topLeft = CGPoint(x: 0.12, y: 0.28)
+    var topRight = CGPoint(x: 0.88, y: 0.28)
+    var bottomRight = CGPoint(x: 0.88, y: 0.72)
+    var bottomLeft = CGPoint(x: 0.12, y: 0.72)
+}
+
 struct CutoutResult {
     let image: UIImage
     /// 自动识别失败，使用了画面中心的默认裁剪区域
@@ -39,7 +47,7 @@ struct CutoutResult {
 // MARK: - Detected card
 
 /// 四角坐标均为 Vision 归一化坐标（原点在左下角）。
-private struct DetectedCard {
+struct DetectedCard {
     let topLeft: CGPoint
     let topRight: CGPoint
     let bottomRight: CGPoint
@@ -81,9 +89,31 @@ final class CardCutoutService {
         let detected = detectBestCard(in: oriented)
         let usedFallback = detected == nil
         let card = detected ?? fallbackCard(in: oriented)
+        return finishCutout(oriented, card: card, scale: image.scale,
+                            straighten: options.straighten, usedFallback: usedFallback)
+    }
 
+    /// 手动框选模式：用户拖动四角对准证件，完全跳过自动识别。
+    func cutout(_ image: UIImage, manualCorners: CardCorners, straighten: Bool) -> CutoutResult {
+        guard let oriented = Self.normalizedCGImage(from: image) else {
+            return CutoutResult(image: image, usedFallback: false)
+        }
+        // 屏幕坐标（原点左上，y 向下）→ Vision 坐标（原点左下，y 向上）
+        let card = DetectedCard(
+            topLeft: CGPoint(x: manualCorners.topLeft.x, y: 1 - manualCorners.topLeft.y),
+            topRight: CGPoint(x: manualCorners.topRight.x, y: 1 - manualCorners.topRight.y),
+            bottomRight: CGPoint(x: manualCorners.bottomRight.x, y: 1 - manualCorners.bottomRight.y),
+            bottomLeft: CGPoint(x: manualCorners.bottomLeft.x, y: 1 - manualCorners.bottomLeft.y)
+        )
+        return finishCutout(oriented, card: card, scale: image.scale,
+                            straighten: straighten, usedFallback: false)
+    }
+
+    private func finishCutout(_ oriented: CGImage, card: DetectedCard, scale: CGFloat,
+                              straighten: Bool, usedFallback: Bool) -> CutoutResult {
         guard var mask = polygonMask(for: card, in: oriented) else {
-            throw CutoutError.processingFailed("生成遮罩失败")
+            return CutoutResult(image: UIImage(cgImage: oriented, scale: scale, orientation: .up),
+                                usedFallback: true)
         }
 
         // 轻微羽化 0.6px，让边缘更自然，同时不改变证件形状。
@@ -98,7 +128,8 @@ final class CardCutoutService {
         }
 
         guard let masked = oriented.masking(mask) else {
-            throw CutoutError.processingFailed("合成透明图像失败")
+            return CutoutResult(image: UIImage(cgImage: oriented, scale: scale, orientation: .up),
+                                usedFallback: true)
         }
 
         let finalImage: CGImage
@@ -109,7 +140,7 @@ final class CardCutoutService {
         }
 
         return CutoutResult(
-            image: UIImage(cgImage: finalImage, scale: image.scale, orientation: .up),
+            image: UIImage(cgImage: finalImage, scale: scale, orientation: .up),
             usedFallback: usedFallback
         )
     }

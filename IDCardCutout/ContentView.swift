@@ -16,6 +16,8 @@ struct ContentView: View {
     @State private var saveMessage = ""
     @State private var showShare = false
     @State private var shareImage: UIImage?
+    @State private var showManualCrop = false
+    @State private var manualCorners = CardCorners()
 
     var body: some View {
         NavigationStack {
@@ -36,6 +38,14 @@ struct ContentView: View {
             .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showCamera) {
                 CameraPicker(selectedImage: $sourceImage)
+            }
+            .sheet(isPresented: $showManualCrop) {
+                if let source = sourceImage {
+                    ManualCropView(image: source, corners: $manualCorners) {
+                        processManual()
+                    }
+                    .presentationDetents([.large])
+                }
             }
             .sheet(isPresented: $showShare) {
                 if let image = shareImage {
@@ -218,6 +228,16 @@ struct ContentView: View {
             .controlSize(.large)
             .disabled(sourceImage == nil || isProcessing)
 
+            Button {
+                showManualCrop = true
+            } label: {
+                Label("识别不准？手动框选证件", systemImage: "crop")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .disabled(sourceImage == nil || isProcessing)
+
             if resultImage != nil {
                 HStack(spacing: 12) {
                     Button {
@@ -292,6 +312,19 @@ struct ContentView: View {
     }
 
     // MARK: Actions
+
+    private func processManual() {
+        guard let source = sourceImage else { return }
+        isProcessing = true
+        errorMessage = nil
+        fallbackWarning = false
+        let result = CardCutoutService.shared.cutout(
+            source, manualCorners: manualCorners, straighten: straighten
+        )
+        resultImage = result.image
+        isProcessing = false
+        showManualCrop = false
+    }
 
     private func process() async {
         guard let source = sourceImage else { return }
