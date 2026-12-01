@@ -40,7 +40,7 @@ enum PhotoSaveError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .noPNGData: return "无法生成 PNG 图像。"
-        case .noPermission: return "没有相册写入权限，请在系统设置中允许。"
+        case .noPermission: return "没有相册写入权限，请到「设置 > 隐私与安全性 > 照片」中允许本 App 写入照片。"
         case .failed(let detail): return "保存失败：\(detail)"
         }
     }
@@ -50,24 +50,35 @@ enum PhotoSaver {
     static func save(_ image: UIImage) async throws {
         guard let data = image.pngData() else { throw PhotoSaveError.noPNGData }
 
-        let status = await withCheckedContinuation { continuation in
-            PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
-                continuation.resume(returning: status)
+        // 先检查已有权限，已授权就直接保存，避免重复弹权限请求。
+        var status = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+        if status == .notDetermined {
+            status = await withCheckedContinuation { continuation in
+                PHPhotoLibrary.requestAuthorization(for: .addOnly) { newStatus in
+                    continuation.resume(returning: newStatus)
+                }
             }
         }
         guard status == .authorized || status == .limited else {
             throw PhotoSaveError.noPermission
         }
 
-        do {
-            try await PHPhotoLibrary.shared().performChanges {
+        // 使用带回调的 performChanges，明确拿到成功/失败结果，
+        // 避免 async 变体在部分系统版本上不回调导致「点了没反应」。
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            PHPhotoLibrary.shared().performChanges({
                 let request = PHAssetCreationRequest.forAsset()
                 let options = PHAssetResourceCreationOptions()
                 options.uniformTypeIdentifier = UTType.png.identifier
                 request.addResource(with: .photo, data: data, options: options)
-            }
-        } catch {
-            throw PhotoSaveError.failed(error.localizedDescription)
+            }, completionHandler: { success, error in
+                if success {
+                    continuation.resume()
+                } else {
+                    let detail = error?.localizedDescription ?? "未知错误"
+                    continuation.resume(throwing: PhotoSaveError.failed(detail))
+                }
+            })
         }
     }
 }
