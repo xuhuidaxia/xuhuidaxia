@@ -48,7 +48,7 @@ struct ContentView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Text("v2.0")
+                    Text("v3.0")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -196,8 +196,8 @@ struct ContentView: View {
                 .font(.headline)
             Toggle(isOn: $straighten) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("自动拉正")
-                    Text("校正倾斜的证件；如果识别失败会自动跳过。")
+                    Text("自动拉正（透视校正）")
+                    Text("按四角把梯形拉成矩形。想自己精确控制倾斜角度，请用下面的「手动框选」，里面有角度滑块。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -299,11 +299,24 @@ struct ContentView: View {
                 Text("透明背景图片已生成，请点下方「保存到相册」保存，或点「分享」发送。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                Text(resultDiagnostic)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
         }
         .padding()
         .background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    /// 结果自检信息：确认抠图确实输出了带透明通道的图，以及尺寸是否合理。
+    private var resultDiagnostic: String {
+        guard let img = resultImage, let cg = img.cgImage else { return "" }
+        let info = cg.alphaInfo
+        let hasAlpha = (info == .premultipliedLast || info == .premultipliedFirst ||
+                        info == .last || info == .first || info == .alphaOnly)
+        return String(format: "输出 %d×%d px · 透明通道：%@",
+                      Int(img.size.width), Int(img.size.height), hasAlpha ? "有" : "无")
     }
 
     private func errorView(_ message: String) -> some View {
