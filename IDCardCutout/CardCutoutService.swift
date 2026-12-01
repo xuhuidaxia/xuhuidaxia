@@ -130,7 +130,7 @@ final class CardCutoutService {
         var candidates: [DetectionCandidate] = []
 
         // 证件占画面比例、倾斜角度在不同照片里差异很大，用多组参数覆盖。
-        let configs: [(minAspect: CGFloat, maxAspect: CGFloat, minSize: CGFloat, tolerance: CGFloat)] = [
+        let configs: [(minAspect: Float, maxAspect: Float, minSize: Float, tolerance: Float)] = [
             (1.40, 1.80, 0.04, 45),  // 身份证比例优先，尺寸与角度放宽
             (1.10, 2.60, 0.02, 50),  // 很宽松，证件较小时兜底
             (1.20, 2.30, 0.10, 30),  // 原始参数，证件较大且端正时最准
@@ -154,7 +154,7 @@ final class CardCutoutService {
                                         bottomLeft: observation.bottomLeft)
                 candidates.append(DetectionCandidate(
                     card: card,
-                    score: score(card, in: image, confidence: observation.confidence)
+                    score: score(card, in: image, confidence: CGFloat(observation.confidence))
                 ))
             }
         }
@@ -169,7 +169,7 @@ final class CardCutoutService {
                                     bottomLeft: observation.bottomLeft)
             candidates.append(DetectionCandidate(
                 card: card,
-                score: score(card, in: image, confidence: observation.confidence)
+                score: score(card, in: image, confidence: CGFloat(observation.confidence))
             ))
         }
 
