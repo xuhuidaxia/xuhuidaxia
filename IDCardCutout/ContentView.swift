@@ -1,6 +1,12 @@
 import SwiftUI
 import PhotosUI
 
+/// 分享用的可识别包装，配合 .sheet(item:) 保证内容与状态同步。
+private struct ShareItem: Identifiable {
+    let id = UUID()
+    let image: UIImage
+}
+
 @MainActor
 struct ContentView: View {
 
@@ -14,8 +20,7 @@ struct ContentView: View {
     @State private var straighten = false
     @State private var showSaveAlert = false
     @State private var saveMessage = ""
-    @State private var showShare = false
-    @State private var shareImage: UIImage?
+    @State private var shareItem: ShareItem?
     @State private var showManualCrop = false
     @State private var manualCorners = CardCorners()
 
@@ -47,10 +52,8 @@ struct ContentView: View {
                     .presentationDetents([.large])
                 }
             }
-            .sheet(isPresented: $showShare) {
-                if let image = shareImage {
-                    ShareSheet(items: [image])
-                }
+            .sheet(item: $shareItem) { item in
+                ShareSheet(items: [item.image])
             }
             .alert("保存结果", isPresented: $showSaveAlert) {
                 Button("好", role: .cancel) {}
@@ -250,8 +253,9 @@ struct ContentView: View {
                     .controlSize(.large)
 
                     Button {
-                        shareImage = resultImage
-                        showShare = true
+                        if let result = resultImage {
+                            shareItem = ShareItem(image: result)
+                        }
                     } label: {
                         Label("分享", systemImage: "square.and.arrow.up")
                             .frame(maxWidth: .infinity)
