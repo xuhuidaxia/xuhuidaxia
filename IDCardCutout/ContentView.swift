@@ -20,6 +20,7 @@ struct ContentView: View {
     @State private var straighten = false
     @State private var showSaveAlert = false
     @State private var saveMessage = ""
+    @State private var isSaving = false
     @State private var shareItem: ShareItem?
     @State private var showManualCrop = false
     @State private var manualCorners = CardCorners()
@@ -246,11 +247,15 @@ struct ContentView: View {
                     Button {
                         Task { await saveResult() }
                     } label: {
-                        Label("保存到相册", systemImage: "square.and.arrow.down")
-                            .frame(maxWidth: .infinity)
+                        HStack(spacing: 8) {
+                            if isSaving { ProgressView() }
+                            Label(isSaving ? "正在保存…" : "保存到相册", systemImage: "square.and.arrow.down")
+                                .frame(maxWidth: .infinity)
+                        }
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.large)
+                    .disabled(isSaving)
 
                     Button {
                         if let result = resultImage {
@@ -352,6 +357,8 @@ struct ContentView: View {
 
     private func saveResult() async {
         guard let result = resultImage else { return }
+        isSaving = true
+        defer { isSaving = false }
         do {
             try await PhotoSaver.save(result)
             saveMessage = "已保存到相册（PNG，背景透明）。"
