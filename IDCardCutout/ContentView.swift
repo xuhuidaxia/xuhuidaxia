@@ -24,6 +24,7 @@ struct ContentView: View {
     @State private var shareItem: ShareItem?
     @State private var showManualCrop = false
     @State private var manualCorners = CardCorners()
+    @State private var manualDone = false
 
     var body: some View {
         NavigationStack {
@@ -33,6 +34,7 @@ struct ContentView: View {
                     previewCard
                     optionsCard
                     actionButtons
+                    if manualDone { manualDoneBanner() }
                     if let errorMessage { errorView(errorMessage) }
                     if fallbackWarning { fallbackView() }
                     tipsCard
@@ -75,6 +77,7 @@ struct ContentView: View {
                     resultImage = nil
                     errorMessage = nil
                     fallbackWarning = false
+                    manualDone = false
                     // 选好照片后自动开始抠图，无需再点按钮。
                     Task { await process() }
                 }
@@ -272,6 +275,24 @@ struct ContentView: View {
         }
     }
 
+    private func manualDoneBanner() -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("手动抠图完成")
+                    .font(.subheadline)
+                    .fontWeight(.semibold)
+                Text("透明背景图片已生成，请点下方「保存到相册」保存，或点「分享」发送。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding()
+        .background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+    }
+
     private func errorView(_ message: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
@@ -324,18 +345,25 @@ struct ContentView: View {
 
     private func processManual() {
         guard let source = sourceImage else { return }
+        // 先同步保存四角，避免 sheet 关闭后 binding 被复位
+        let selected = manualCorners
+        let shouldStraighten = straighten
+        // 立即关闭选择界面，给出即时反馈；计算放到后台执行
+        showManualCrop = false
         isProcessing = true
         errorMessage = nil
         fallbackWarning = false
-        let result = CardCutoutService.shared.cutout(
-            source, manualCorners: manualCorners, straighten: straighten
-        )
-        resultImage = result.image
-        isProcessing = false
-        showManualCrop = false
-        // 明确告知下一步，避免用户以为「按此区域抠图」就是保存
-        saveMessage = "抠图完成！请点击下方「保存到相册」保存透明背景图片。"
-        showSaveAlert = true
+        manualDone = false
+        Task.detached(priority: .userInitiated) {
+            let result = CardCutoutService.shared.cutout(
+                source, manualCorners: selected, straighten: shouldStraighten
+            )
+            await MainActor.run {
+                resultImage = result.image
+                isProcessing = false
+                manualDone = true
+            }
+        }
     }
 
     private func process() async {
