@@ -81,44 +81,6 @@ final class CardCutoutService {
 
     // MARK: Public
 
-    /// 自检：返回抠图流水线每个环节的真实数据，方便定位「无法抠图」到底卡在哪一步。
-    func diagnose(_ image: UIImage) -> String {
-        guard let oriented = Self.normalizedCGImage(from: image) else {
-            return "原图读取失败"
-        }
-        var lines: [String] = []
-        let sizeText = String(oriented.width) + "x" + String(oriented.height)
-        lines.append("原图尺寸：" + sizeText)
-
-        // 自动检测到几组四角
-        let request = VNDetectRectanglesRequest()
-        request.minimumAspectRatio = 1.10
-        request.maximumAspectRatio = 2.60
-        request.minimumSize = 0.02
-        request.quadratureTolerance = 50
-        request.maximumObservations = 12
-        try? VNImageRequestHandler(cgImage: oriented, options: [:]).perform([request])
-        let detectCount = request.results?.count ?? 0
-        lines.append("自动检测矩形数：" + String(detectCount))
-
-        let best = detectBestCard(in: oriented)
-        lines.append("最佳检测结果：" + (best == nil ? "无" : "有"))
-
-        // 用默认四角跑一次，看输出有没有透明背景
-        let corners = CardCorners()
-        let manual = cutout(image, manualCorners: corners, straighten: false)
-        if let cg = manual.image.cgImage {
-            let info = cg.alphaInfo
-            let hasAlpha = (info == .premultipliedLast || info == .premultipliedFirst ||
-                            info == .last || info == .first || info == .alphaOnly)
-            let sizeText = String(cg.width) + "x" + String(cg.height)
-            lines.append("默认四角输出：" + sizeText + "，透明通道：" + (hasAlpha ? "有" : "无"))
-        } else {
-            lines.append("默认四角输出：无 CGImage")
-        }
-        return lines.joined(separator: "\n")
-    }
-
     func cutout(_ image: UIImage, options: CutoutOptions = CutoutOptions()) async throws -> CutoutResult {
         guard let oriented = Self.normalizedCGImage(from: image) else {
             throw CutoutError.invalidImage
