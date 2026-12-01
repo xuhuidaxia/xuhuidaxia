@@ -12,6 +12,13 @@ struct ManualCropView: View {
     @State private var bottomLeft = CGPoint.zero
     @State private var imageRect: CGRect = .zero
 
+    /// 命名坐标空间：让 DragGesture 的 location 与图片显示区域使用同一坐标系。
+    private let spaceName = "ManualCropArea"
+
+    private enum Corner {
+        case topLeft, topRight, bottomRight, bottomLeft
+    }
+
     var body: some View {
         VStack(spacing: 12) {
             Text("拖动四个蓝点，让框紧贴证件四角")
@@ -19,63 +26,80 @@ struct ManualCropView: View {
                 .foregroundStyle(.secondary)
 
             GeometryReader { geo in
-                let box = geo.frame(in: .local)
+                let box = CGRect(origin: .zero, size: geo.size)
+                let fit = fittedImageRect(in: box)
+
                 ZStack {
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFit()
 
-                    // 四边形边框
                     Path { path in
-                        let tl = point(for: .topLeft, in: box)
-                        let tr = point(for: .topRight, in: box)
-                        let br = point(for: .bottomRight, in: box)
-                        let bl = point(for: .bottomLeft, in: box)
-                        path.move(to: tl)
-                        path.addLine(to: tr)
-                        path.addLine(to: br)
-                        path.addLine(to: bl)
+                        path.move(to: topLeft)
+                        path.addLine(to: topRight)
+                        path.addLine(to: bottomRight)
+                        path.addLine(to: bottomLeft)
                         path.closeSubpath()
                     }
                     .stroke(Color.yellow, lineWidth: 3)
 
-                    // 四个可拖拽角点
-                    handle(for: .topLeft, in: box)
-                    handle(for: .topRight, in: box)
-                    handle(for: .bottomRight, in: box)
-                    handle(for: .bottomLeft, in: box)
+                    handle(.topLeft, point: $topLeft, fit: fit)
+                    handle(.topRight, point: $topRight, fit: fit)
+                    handle(.bottomRight, point: $bottomRight, fit: fit)
+                    handle(.bottomLeft, point: $bottomLeft, fit: fit)
                 }
+                .coordinateSpace(name: spaceName)
                 .onAppear {
-                    let fit = fittedImageRect(in: box)
-                    imageRect = fit
-                    topLeft = toScreen(corners.topLeft, in: fit)
-                    topRight = toScreen(corners.topRight, in: fit)
-                    bottomRight = toScreen(corners.bottomRight, in: fit)
-                    bottomLeft = toScreen(corners.bottomLeft, in: fit)
+                    sync(from: corners, fit: fit)
+                }
+                .onChange(of: geo.size) { newSize in
+                    let newFit = fittedImageRect(in: CGRect(origin: .zero, size: newSize))
+                    sync(from: corners, fit: newFit)
                 }
             }
             .background(Color.black.opacity(0.85))
             .clipShape(RoundedRectangle(cornerRadius: 12))
 
-            Button {
-                commitCorners()
-                onConfirm()
-            } label: {
-                Label("按此区域抠图", systemImage: "checkmark.circle.fill")
-                    .frame(maxWidth: .infinity)
+            HStack(spacing: 12) {
+                Button {
+                    corners = CardCorners()
+                    sync(from: corners, fit: imageRect)
+                } label: {
+                    Label("重置", systemImage: "arrow.counterclockwise")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+
+                Button {
+                    commitCorners()
+                    onConfirm()
+                } label: {
+                    Label("按此区域抠图", systemImage: "checkmark.circle.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
         }
         .padding()
     }
 
-    private enum Corner { case topLeft, topRight, bottomRight, bottomLeft }
+    /// 用归一化坐标刷新四个角的屏幕位置。
+    private func sync(from corners: CardCorners, fit: CGRect) {
+        guard fit.width > 0, fit.height > 0 else { return }
+        imageRect = fit
+        topLeft = toScreen(corners.topLeft, in: fit)
+        topRight = toScreen(corners.topRight, in: fit)
+        bottomRight = toScreen(corners.bottomRight, in: fit)
+        bottomLeft = toScreen(corners.bottomLeft, in: fit)
+    }
 
+    /// 图片按 scaledToFit 居中显示后，实际占据的矩形区域。
     private func fittedImageRect(in box: CGRect) -> CGRect {
         let iw = image.size.width
         let ih = image.size.height
-        guard iw > 0, ih > 0 else { return box }
+        guard iw > 0, ih > 0, box.width > 0, box.height > 0 else { return box }
         let scale = min(box.width / iw, box.height / ih)
         let w = iw * scale
         let h = ih * scale
@@ -87,53 +111,47 @@ struct ManualCropView: View {
                 y: rect.minY + normalized.y * rect.height)
     }
 
-    private func point(for corner: Corner, in box: CGRect) -> CGPoint {
-        let fit = imageRect == .zero ? fittedImageRect(in: box) : imageRect
-        switch corner {
-        case .topLeft: return fit.contains(topLeft) ? topLeft : toScreen(corners.topLeft, in: fit)
-        case .topRight: return fit.contains(topRight) ? topRight : toScreen(corners.topRight, in: fit)
-        case .bottomRight: return fit.contains(bottomRight) ? bottomRight : toScreen(corners.bottomRight, in: fit)
-        case .bottomLeft: return fit.contains(bottomLeft) ? bottomLeft : toScreen(corners.bottomLeft, in: fit)
-        }
+    private func normalize(_ point: CGPoint, in rect: CGRect) -> CGPoint {
+        guard rect.width > 0, rect.height > 0 else { return .zero }
+        return CGPoint(
+            x: min(max((point.x - rect.minX) / rect.width, 0), 1),
+            y: min(max((point.y - rect.minY) / rect.height, 0), 1)
+        )
     }
 
     @ViewBuilder
-    private func handle(for corner: Corner, in box: CGRect) -> some View {
-        let fit = imageRect == .zero ? fittedImageRect(in: box) : imageRect
-        let position = point(for: corner, in: box)
+    private func handle(_ corner: Corner, point: Binding<CGPoint>, fit: CGRect) -> some View {
         Circle()
             .fill(Color.blue)
             .overlay(Circle().stroke(Color.white, lineWidth: 2))
             .frame(width: 32, height: 32)
-            .position(position)
+            .position(point.wrappedValue)
             .gesture(
-                DragGesture()
+                DragGesture(coordinateSpace: .named(spaceName))
                     .onChanged { value in
-                        let x = min(max((value.location.x - fit.minX) / fit.width, 0), 1)
-                        let y = min(max((value.location.y - fit.minY) / fit.height, 0), 1)
+                        // value.location 现在相对于命名坐标空间（即图片显示区域），
+                        // 与 fit 的坐标系完全一致。
+                        let clamped = CGPoint(
+                            x: min(max(value.location.x, fit.minX), fit.maxX),
+                            y: min(max(value.location.y, fit.minY), fit.maxY)
+                        )
+                        point.wrappedValue = clamped
+                        let norm = normalize(clamped, in: fit)
                         switch corner {
-                        case .topLeft: topLeft = value.location; corners.topLeft = CGPoint(x: x, y: y)
-                        case .topRight: topRight = value.location; corners.topRight = CGPoint(x: x, y: y)
-                        case .bottomRight: bottomRight = value.location; corners.bottomRight = CGPoint(x: x, y: y)
-                        case .bottomLeft: bottomLeft = value.location; corners.bottomLeft = CGPoint(x: x, y: y)
+                        case .topLeft: corners.topLeft = norm
+                        case .topRight: corners.topRight = norm
+                        case .bottomRight: corners.bottomRight = norm
+                        case .bottomLeft: corners.bottomLeft = norm
                         }
                     }
             )
     }
 
     private func commitCorners() {
-        corners.topLeft = normalized(topLeft)
-        corners.topRight = normalized(topRight)
-        corners.bottomRight = normalized(bottomRight)
-        corners.bottomLeft = normalized(bottomLeft)
-    }
-
-    private func normalized(_ point: CGPoint) -> CGPoint {
-        let fit = imageRect
-        guard fit.width > 0, fit.height > 0 else { return point }
-        return CGPoint(
-            x: min(max((point.x - fit.minX) / fit.width, 0), 1),
-            y: min(max((point.y - fit.minY) / fit.height, 0), 1)
-        )
+        guard imageRect.width > 0, imageRect.height > 0 else { return }
+        corners.topLeft = normalize(topLeft, in: imageRect)
+        corners.topRight = normalize(topRight, in: imageRect)
+        corners.bottomRight = normalize(bottomRight, in: imageRect)
+        corners.bottomLeft = normalize(bottomLeft, in: imageRect)
     }
 }
